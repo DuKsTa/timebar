@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Tests for timing.py. Run with: python3 test_timing.py
+
+Everything runs in a temporary folder with a fake clock, a fake browser and no network.
+"""
+import contextlib
+import io
+import json
+import os
+import queue
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+import timing
+
+GITHUB = "https://github.com/a"
+VIDEO = "https://www.youtube.com/watch?v=abc123"
+real_connect = timing.connect
+
+
+class Stop(Exception):
+    """Ends the tracker's endless loop."""
+
+
+class FakeMac:
+    """Stands in for the `time` module and for the commands timing.py runs."""
+    CLOCK_UPTIME_RAW = time.CLOCK_UPTIME_RAW
+
+    def __init__(self, **state):
+        self.wall, self.uptime = 1_800_000_000.0, 1000.0
+        self.app, self.url, self.title = "Google Chrome", GITHUB, "A"
+        self.browser_seconds = 0.1  # how long the browser takes to answer
+        self.idle = 0
+        self.locked = False
+        self.__dict__.update(state)
+
+    def time(self):
+        return self.wall
+
+    def clock_gettime(self, _clock):
+        return self.uptime
+
+    def sleep(self, seconds):
+        self.wall += seconds
+        self.uptime += seconds
+
+    def run(self, cmd, timeout=3):
+        if cmd[0] == "osascript":
+            self.sleep(min(self.browser_seconds, timeout))
+            return "" if self.browser_seconds > timeout else f"normal\n{self.url}\n{self.title}".strip()
+        if cmd[0] == "lsappinfo":
+            return f'"LSDisplayName"="{self.app}"'
+        if "IOHIDSystem" in cmd:
+            return f'"HIDIdleTime" = {int(self.idle * 1e9)}'
+        if "Root" in cmd:
+            return "<key>IOConsoleLocked</key><true/>" if self.locked else ""
+        return ""
+
+
+class TimingTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, file in (("DB_PATH", "timing.db"), ("LOCK_PATH", "tracker.lock"),
+                           ("PAUSE_FLAG", "paused"), ("CATEGORIES_PATH", "categories.json")):
+            self.patch(timing, name, os.path.join(tmp.name, file), create=True)
+        self.patch(timing, "DATA_DIR", tmp.name)
+        self.patch(timing, "browser_quiet_until", 0.0)
+        self.patch(timing.urllib.request, "urlopen", mock.Mock(side_effect=OSError("no network in tests")))
+        with open(timing.CATEGORIES_PATH, "w") as f:
+            json.dump({"productive": {"sites": ["github.com"]}, "entertainment": {"sites": ["netflix.com"]}}, f)
+        self.db = self.connect()
+
+    def patch(self, target, name, new, **kwargs):
+        patcher = mock.patch.object(target, name, new, **kwargs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def connect(self):
+        db = real_connect()
+        self.addCleanup(db.close)
+        return db
+
+    def track(self, mac, *steps):
+        """Run the tracker through (seconds, {what changes on the Mac first}) steps. Return the queued lookups."""
+        steps, ends, queued = list(steps), [mac.wall], []
+
+        def run(cmd, timeout=3):
+            while mac.wall >= ends[0]:
+                if not steps:
+                    raise Stop
+                seconds, changes = steps.pop(0)
+                asleep = changes.pop("asleep", 0)
+                mac.wall += asleep  # the uptime clock stops during sleep
+                mac.__dict__.update(changes)
+                ends[0] = mac.wall + seconds
+            return mac.run(cmd, timeout)
+
+        with mock.patch.object(timing, "time", mac), mock.patch.object(timing, "run", run), \
+                mock.patch.object(timing, "connect", self.connect), \
+                mock.patch.object(timing, "youtube_worker", queued.append, create=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(Stop):
+            timing.track(None)
+        return [queued[0].get() for _ in range(queued[0].qsize())] if queued else []
+
+    def add(self, seconds, url, title="t", ago=60, app="Google Chrome"):
+        end = time.time() - ago
+        self.db.execute("INSERT INTO sessions (start_ts, end_ts, app, domain, url, title) VALUES (?, ?, ?, ?, ?, ?)",
+                        (end - seconds, end, app, timing.domain_of(url), url, title))
+        self.db.commit()
+
+    def seconds(self, where="1"):
+        return self.db.execute(f"SELECT COALESCE(SUM(end_ts - start_ts), 0) FROM sessions WHERE {where}").fetchone()[0]
+
+    def column(self, name):
+        return [row[0] for row in self.db.execute(f"SELECT {name} FROM sessions ORDER BY id")]
+
+    def report(self, *args):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["timing.py", "report", *args]), contextlib.redirect_stdout(out):
+            timing.main()
+        return out.getvalue()
+
+
+class TrackerTest(TimingTest):
+    def test_records_all_the_time_spent(self):
+        self.track(FakeMac(), (600, {}))
+        self.assertAlmostEqual(self.seconds(), 600, delta=5)
+        self.assertEqual(self.column("domain"), ["github.com"])
+
+    def test_slow_browser_still_counts(self):
+        self.track(FakeMac(browser_seconds=2.5), (600, {}))
+        self.assertAlmostEqual(self.seconds("domain = 'github.com'"), 600, delta=5)
+
+    def test_browser_that_never_answers_counts_as_the_app(self):
+        self.track(FakeMac(browser_seconds=9), (600, {}))
+        self.assertAlmostEqual(self.seconds("app = 'Google Chrome' AND domain IS NULL"), 600, delta=5)
+
+    def test_switching_app_while_browser_is_slow(self):
+        self.track(FakeMac(browser_seconds=2.5), (100, {}), (100, {"app": "Code"}))
+        self.assertAlmostEqual(self.seconds("app = 'Google Chrome'"), 100, delta=5)
+        self.assertAlmostEqual(self.seconds("app = 'Code'"), 100, delta=5)
+
+    def test_failing_youtube_lookup_does_not_lose_time(self):
+        mac = FakeMac(url=VIDEO)
+
+        def urlopen(*_args, **_kwargs):
+            mac.sleep(5)
+            raise OSError("timed out")
+
+        with mock.patch.object(timing.urllib.request, "urlopen", urlopen):
+            queued = self.track(mac, (600, {}))
+        self.assertAlmostEqual(self.seconds("domain = 'youtube.com'"), 600, delta=5)
+        self.assertEqual(queued, [VIDEO])
+
+    def test_sleep_is_not_counted(self):
+        self.track(FakeMac(), (100, {}), (100, {"asleep": 3600}))
+        self.assertAlmostEqual(self.seconds(), 200, delta=15)
+
+    def test_short_sleep_is_not_counted(self):
+        self.track(FakeMac(), (100, {}), (100, {"asleep": 10}))
+        self.assertLess(self.seconds(), 200)
+
+    def test_idle_and_locked_are_not_counted(self):
+        self.track(FakeMac(), (100, {}), (600, {"idle": 500}), (100, {"idle": 0}), (600, {"locked": True}))
+        self.assertAlmostEqual(self.seconds(), 200, delta=10)
+
+    def test_idle_is_not_counted_with_a_slow_browser(self):
+        self.track(FakeMac(browser_seconds=2.5, idle=500), (600, {}))
+        self.assertEqual(self.seconds(), 0)
+
+    def test_page_without_a_title_keeps_its_site(self):
+        self.track(FakeMac(title=""), (10, {}))
+        self.assertEqual(self.column("domain"), ["github.com"])
+
+    def test_title_survives_a_reload(self):
+        self.track(FakeMac(title="Real title"), (10, {}), (10, {"title": ""}))
+        self.assertEqual(self.column("title"), ["Real title"])
+
+    def test_tokens_are_not_stored(self):
+        self.track(FakeMac(url="https://me:hunter2@example.com/login?token=SECRET1#access_token=SECRET2"), (10, {}))
+        self.assertEqual(self.column("url"), ["https://example.com/login"])
+
+    def test_pages_that_differ_only_in_the_query_stay_separate(self):
+        self.track(FakeMac(url="https://news.example/item?id=1", title="One"), (50, {}),
+                   (50, {"url": "https://news.example/item?id=2", "title": "Two"}))
+        self.assertEqual(self.column("title"), ["One", "Two"])
+
+    def test_only_one_tracker_can_run(self):
+        first = timing.claim_tracker_lock()
+        with self.assertRaises(SystemExit) as stopped:
+            self.track(FakeMac(), (10, {}))
+        self.assertIn("already running", str(stopped.exception))
+        self.assertEqual(self.column("id"), [])
+        first.close()
+        self.track(FakeMac(), (10, {}))
+        self.assertEqual(len(self.column("id")), 1)
+
+
+class CleanUrlTest(unittest.TestCase):
+    def test_clean_url(self):
+        for url, expected in {
+            None: None,
+            "https://github.com/a/b": "https://github.com/a/b",
+            "https://a.com:8443/cb?code=1&state=2": "https://a.com:8443/cb",
+            "https://a.com/x;jsessionid=9": "https://a.com/x",
+            "https://a.com/#access_token=1": "https://a.com/",
+            "https://www.youtube.com/watch?list=L&v=abc123&t=9s": VIDEO,
+            "https://youtu.be/abc123?si=tracking": "https://youtu.be/abc123",
+            "https://www.youtube.com/shorts/abc123?x=1": "https://www.youtube.com/shorts/abc123",
+            "https://evil.example/watch?v=abc123": "https://evil.example/watch",
+            "data:text/html,secret": "data:",
+            "file:///Users/me/a.html?x=1": "file:///Users/me/a.html",
+            "chrome://newtab/": "chrome://newtab/",
+        }.items():
+            with self.subTest(url=url):
+                self.assertEqual(timing.clean_url(url), expected)
+                self.assertEqual(timing.youtube_video_id(expected), timing.youtube_video_id(url))
+
+
+class YouTubeLookupTest(TimingTest):
+    def answer(self, *_args, **_kwargs):
+        return io.BytesIO(json.dumps({"title": "T", "author_name": "C"}).encode())
+
+    def test_backfill_does_not_keep_the_database_locked(self):
+        self.add(10, VIDEO + "1")
+        self.add(10, VIDEO + "2")
+        other = sqlite3.connect(timing.DB_PATH, timeout=0)
+        self.addCleanup(other.close)
+
+        def urlopen(*_args, **_kwargs):
+            other.execute("UPDATE sessions SET title = 'written during a lookup'")
+            other.commit()
+            return self.answer()
+
+        with mock.patch.object(timing.urllib.request, "urlopen", urlopen):
+            timing.backfill_youtube(self.db)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM youtube_videos").fetchone()[0], 2)
+
+    def run_worker(self, *urls):
+        lookups = queue.SimpleQueue()
+        for url in (*urls, None):
+            lookups.put(url)
+        thread = threading.Thread(target=timing.youtube_worker, args=(lookups,), daemon=True)
+        thread.start()
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+
+    def test_worker_looks_up_missed_and_new_videos(self):
+        self.add(10, VIDEO + "1")
+        with mock.patch.object(timing.urllib.request, "urlopen", side_effect=self.answer):
+            self.run_worker(VIDEO + "2")
+        self.assertEqual({row[0] for row in self.db.execute("SELECT video_id FROM youtube_videos")},
+                         {"abc1231", "abc1232"})
+
+    def test_worker_does_not_retry_a_failure_straight_away(self):
+        self.run_worker(VIDEO, VIDEO + "&t=5", VIDEO)
+        self.assertEqual(timing.urllib.request.urlopen.call_count, 1)
+
+
+class ReportTest(TimingTest):
+    def test_zero_length_sessions(self):
+        self.add(5, GITHUB)
+        self.add(0, "https://netflix.com/")
+        self.assertIn("netflix.com", self.report("--focus", "--days", "2"))
+        self.assertIn("0m", self.report("--site", "netflix.com", "--days", "2"))
+
+    def test_totals_include_rows_that_are_not_shown(self):
+        for i in range(4):
+            self.add(600, f"{VIDEO}{i}", ago=60 + 600 * i)
+            self.db.execute("INSERT INTO youtube_videos VALUES (?, 'T', ?)", (f"abc123{i}", f"Channel {i}"))
+        self.db.commit()
+        for i in range(4):
+            self.add(600, f"{GITHUB}{i}", title=f"Page {i}", ago=60 + 600 * i)
+        for args in (["--youtube"], ["--site", "github.com"]):
+            with self.subTest(args=args):
+                out = self.report(*args, "--days", "2", "--top", "2")
+                self.assertIn("— 40m", out.splitlines()[0])
+                self.assertLessEqual(out.count("Channel ") + out.count("Page "), 4)
+
+
+if __name__ == "__main__":
+    unittest.main(warnings="ignore")  # stopping the endless loop leaves its lock file to the garbage collector

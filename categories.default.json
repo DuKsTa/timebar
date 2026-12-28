@@ -1,0 +1,29 @@
+{
+  "productive": {
+    "apps": ["Rex", "Code", "Xcode", "Obsidian", "Notion", "Slack"],
+    "sites": [
+      "github.com", "github.io", "gitlab.com", "stackoverflow.com", "localhost", "docs.google.com",
+      "claude.ai", "chatgpt.com", "gemini.google.com", "docs.python.org", "developer.mozilla.org",
+      "leetcode.com", "linear.app", "notion.so", "figma.com", "linkedin.com"
+    ],
+    "youtube_channels": ["3Blue1Brown", "freeCodeCamp.org"]
+  },
+  "social": {
+    "apps": ["Discord"],
+    "sites": [
+      "x.com", "twitter.com", "reddit.com", "youtube.com", "youtu.be", "discord.com", "facebook.com",
+      "instagram.com", "tiktok.com", "threads.net"
+    ],
+    "youtube_channels": []
+  },
+  "entertainment": {
+    "apps": ["VLC", "Steam"],
+    "sites": ["netflix.com", "twitch.tv", "disneyplus.com", "primevideo.com", "store.steampowered.com"],
+    "youtube_channels": ["MrBeast"]
+  },
+  "neutral": {
+    "apps": ["Google Chrome", "Safari", "Finder", "Preview", "Activity Monitor", "System Settings"],
+    "sites": ["(private)", "(background music)", "(local file)", "newtab", "google.com"],
+    "youtube_channels": []
+  }
+}
