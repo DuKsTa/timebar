@@ -498,39 +498,60 @@ def fmt_focus(score):
     return "–" if score is None else f"{score:.0%}"
 
 
-def focus_sessions(db, since, until, lookup):
-    """Return ([productive secs in each session], times pulled away) for a time range, oldest first.
+def session_log(db, since, until, lookup):
+    """Return the focus sessions in a time range, oldest first.
 
     A session is about the work, not the app: moving between productive apps and sites keeps it going.
     Neutral time doesn't count either way. A session ends after GLANCE_SECONDS of distraction, or
     AWAY_SECONDS without anything productive. Every productive second is in exactly one session.
+
+    Each session is a dict:
+      start, end   timestamps of its first and last productive moment
+      secs         productive seconds in it
+      work         {name: secs} of what those seconds went on
+      last         name of the last productive thing before it ended
+      pulled_to    name of the distraction that ended it, or None if it ended any other way
+      distracted   seconds of distraction between its end and the next session
     """
     channels = dict(db.execute("SELECT video_id, channel FROM youtube_videos"))
     rows = db.execute(f"""SELECT app, domain, url, MAX(start_ts, :since), MIN(end_ts, :until)
         FROM sessions WHERE {IN_RANGE} ORDER BY start_ts, id""", {"since": since, "until": until})
-    sessions, pulled_away = [], 0
-    in_session, distracted, last_productive = False, 0, 0
+    log = []
+    in_session, distracted, glances = False, 0, {}
     for app, domain, url, start, end in rows:
         secs = end - start
         if not secs:
             continue  # seen in a single poll
-        if start - last_productive > AWAY_SECONDS:
+        if log and start - log[-1]["end"] > AWAY_SECONDS:
             in_session = False
-        category = categorize(app, domain, url, channels, lookup)[1]
+        name, category = categorize(app, domain, url, channels, lookup)
         if category == "productive":
             if not in_session:
-                sessions.append(0)
+                log.append({"start": start, "secs": 0, "work": {}, "pulled_to": None})
                 in_session, distracted = True, 0
-            sessions[-1] += secs
-            last_productive = end
+            session = log[-1]
+            session["secs"] += secs
+            session["work"][name] = session["work"].get(name, 0) + secs
+            session.update(end=end, last=name, distracted=0)
             # Work pays glances back second for second, so that flicking back and forth still adds up.
             distracted = max(0, distracted - secs)
-        elif category in ("social", "entertainment"):
-            distracted += secs
-            if in_session and distracted > GLANCE_SECONDS:
-                in_session = False
-                pulled_away += 1
-    return sessions, pulled_away
+            glances = {}
+        elif category in ("social", "entertainment") and log:
+            log[-1]["distracted"] += secs
+            if in_session:
+                # Only count up to the limit, so the blame goes to what used it up and not what came after.
+                glances[name] = glances.get(name, 0) + min(secs, GLANCE_SECONDS - distracted)
+                distracted += secs
+                if distracted > GLANCE_SECONDS:
+                    in_session = False
+                    log[-1]["pulled_to"] = max(glances, key=glances.get)
+    return log
+
+
+def focus_sessions(db, since, until, lookup):
+    """Return ([productive secs in each session], times pulled away) for a time range, oldest first."""
+    log = session_log(db, since, until, lookup)
+    return [session["secs"] for session in log], sum(session["pulled_to"] is not None for session in log)
 
 
 def fmt_average(sessions):

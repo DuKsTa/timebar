@@ -52,14 +52,17 @@ EOF
 
 [[ $(uname) == Darwin ]] || fail "TimeBar only works on macOS."
 [[ $EUID -ne 0 ]] || fail "Run this as yourself, without sudo."
+# Everything below is written to or deleted from folders inside $HOME, so make sure it's a real one.
+[[ $HOME == /* && ${HOME:A} != / && -d $HOME ]] || fail "HOME isn't set to your home folder: '$HOME'"
 
 case "${1:-}" in
   "") ;;
   --uninstall)
     stop_service $MENUBAR
     stop_service $TRACKER
-    rm -f "$AGENTS/$MENUBAR.plist" "$AGENTS/$TRACKER.plist"
-    rm -rf "$APP"
+    # ${X:?} stops the script if X is empty, so that rm can never be given a shorter path than intended.
+    rm -f "${AGENTS:?}/${MENUBAR:?}.plist" "${AGENTS:?}/${TRACKER:?}.plist"
+    rm -rf "${APP:?}"
     echo "✓ TimeBar is uninstalled. Your data is still in $SUPPORT"
     exit 0 ;;
   *) fail "Unknown option: $1. Use ./install.sh or ./install.sh --uninstall" ;;
@@ -73,7 +76,7 @@ if ! "$PYTHON" -c "import rumps" &>/dev/null; then
     fail "TimeBar needs Python 3.9 or newer. Get it from https://python.org or run: brew install python"
   echo "Setting up Python (first time only)…"
   python3 -m venv --clear "$APP/.venv"
-  rm -f "$APP/requirements.txt"
+  rm -f "${APP:?}/requirements.txt"
 fi
 # $APP/requirements.txt is a copy of what was installed last. If nothing changed, skip this,
 # so that restarting TimeBar is quick and works offline.
@@ -87,6 +90,8 @@ if ! cmp -s "$SOURCE/requirements.txt" "$APP/requirements.txt"; then
 fi
 
 cp "$SOURCE/timing.py" "$SOURCE/timebar.py" "$APP/"
+rm -rf "${APP:?}/dashboard"
+cp -R "$SOURCE/dashboard" "$APP/"
 if [[ ! -e "$SUPPORT/categories.json" ]]; then
   if [[ -e "$SOURCE/categories.json" ]]; then
     mv "$SOURCE/categories.json" "$SUPPORT/"  # older versions kept it in this folder

@@ -11,6 +11,7 @@ from AppKit import (NSApplication, NSAttributedString, NSColor, NSFont,
 from Foundation import NSObject
 
 import timing
+from dashboard import server as dashboard
 
 REFRESH_SECONDS = 1
 TOP_SITES = 8
@@ -159,6 +160,9 @@ class TimeBar(rumps.App):
         focus = timing.fmt_focus(timing.focus_score(timing.category_totals(items))) if lookup else "⚠"
         self.title = f"{'⏸' if self.paused else '⏱'} {timing.fmt_duration(today_total)} · {focus}"
 
+    def open_dashboard(self, _):
+        subprocess.run(["open", dashboard.start()])
+
     def edit_categories(self, _):
         subprocess.run(["open", "-t", timing.CATEGORIES_PATH])
 
@@ -195,6 +199,7 @@ class TimeBar(rumps.App):
             week,
             month,
             None,
+            rumps.MenuItem("Open Dashboard", callback=self.open_dashboard),
             rumps.MenuItem("Edit Categories…", callback=self.edit_categories),
             rumps.MenuItem("Resume Tracking" if self.paused else "Pause Tracking", callback=self.toggle_pause),
             rumps.MenuItem("Quit TimeBar", callback=rumps.quit_application),

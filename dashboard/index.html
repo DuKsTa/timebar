@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TimeBar</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/dashboard.css">
+<script src="/dashboard.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>TimeBar</h1>
+  <nav id="presets" aria-label="Date range"></nav>
+  <div class="stepper">
+    <button id="earlier" aria-label="Earlier">‹</button>
+    <span id="range" aria-live="polite"></span>
+    <button id="later" aria-label="Later">›</button>
+  </div>
+</header>
+
+<p id="message" role="status" hidden></p>
+
+<main id="main" hidden>
+  <section id="stats" class="stats" aria-label="Summary"></section>
+
+  <div class="grid" id="trends">
+    <section class="card" id="time"></section>
+    <section class="card" id="average"></section>
+  </div>
+
+  <section class="card" id="timeline">
+    <div class="head">
+      <div>
+        <h3>Timeline</h3>
+        <p class="sub" id="timeline-note"></p>
+      </div>
+      <div class="picker">
+        <span id="timeline-dates" hidden>
+          <input type="date" id="timeline-from" aria-label="From"> – <input type="date" id="timeline-to" aria-label="To">
+        </span>
+        <span>
+          <button id="timeline-earlier" aria-label="Earlier">‹</button>
+          <select id="timeline-days" aria-label="Days to show"></select>
+          <button id="timeline-later" aria-label="Later">›</button>
+        </span>
+      </div>
+    </div>
+    <div id="timeline-body"></div>
+  </section>
+
+  <h2>Where you get pulled away</h2>
+  <p class="lead" id="insight"></p>
+  <div class="grid even">
+    <section class="card" id="pulled-to"></section>
+    <section class="card" id="pulled-from"></section>
+    <section class="card" id="pulled-after"></section>
+    <section class="card" id="pulled-when"></section>
+  </div>
+
+  <h2>Where the time went</h2>
+  <p class="lead" id="unsorted"></p>
+  <div class="grid even">
+    <section class="card" id="apps"></section>
+    <section class="card" id="sites"></section>
+  </div>
+
+  <h2>Every session</h2>
+  <section class="card" id="log"></section>
+</main>
+
+<div id="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

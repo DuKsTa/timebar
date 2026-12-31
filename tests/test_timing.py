@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Tests for timing.py. Run with: python3 test_timing.py
+"""Tests for timing.py. Run with: python3 -m unittest
 
 Everything runs in a temporary folder with a fake clock, a fake browser and no network.
 """
@@ -14,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 from unittest import mock
 
 import timing
@@ -101,10 +101,13 @@ class TimingTest(unittest.TestCase):
                 ends[0] = mac.wall + seconds
             return mac.run(cmd, timeout)
 
-        with mock.patch.object(timing, "time", mac), mock.patch.object(timing, "run", run), \
+        with warnings.catch_warnings(), \
+                mock.patch.object(timing, "time", mac), mock.patch.object(timing, "run", run), \
                 mock.patch.object(timing, "connect", self.connect), \
                 mock.patch.object(timing, "youtube_worker", queued.append, create=True), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(Stop):
+            # Stopping the endless loop leaves its lock file to the garbage collector.
+            warnings.simplefilter("ignore", ResourceWarning)
             timing.track(None)
         return [queued[0].get() for _ in range(queued[0].qsize())] if queued else []
 
@@ -122,7 +125,8 @@ class TimingTest(unittest.TestCase):
 
     def report(self, *args):
         out = io.StringIO()
-        with mock.patch.object(sys, "argv", ["timing.py", "report", *args]), contextlib.redirect_stdout(out):
+        with mock.patch.object(sys, "argv", ["timing.py", "report", *args]), \
+                mock.patch.object(timing, "connect", self.connect), contextlib.redirect_stdout(out):
             timing.main()
         return out.getvalue()
 
@@ -310,6 +314,23 @@ class FocusSessionTest(TimingTest):
                     self.db.execute("DELETE FROM sessions")
                     self.assertEqual(self.sessions((self.WORK, 60), (away, seconds), (self.WORK, 60)), (expected, 0))
 
+    def log(self, *steps):
+        self.sessions(*steps)
+        return timing.session_log(self.db, 0, 10_000, timing.load_categories())
+
+    def test_log_says_what_ended_a_session(self):
+        first, second = self.log((self.WORK, 60), ("docs.github.com", 40), (self.FUN, 90), (self.NEUTRAL, 5),
+                                 (self.FUN, 10), (self.WORK, 20))
+        self.assertEqual(first, {"start": 0, "end": 100, "secs": 100, "work": {self.WORK: 60, "docs.github.com": 40},
+                                 "last": "docs.github.com", "pulled_to": self.FUN, "distracted": 100})
+        self.assertEqual((second["start"], second["pulled_to"], second["distracted"]), (205, None, 0))
+
+    def test_log_blames_what_used_up_the_limit(self):
+        with open(timing.CATEGORIES_PATH, "w") as f:
+            json.dump({"productive": {"sites": [self.WORK]}, "social": {"sites": ["x.com", "reddit.com"]}}, f)
+        session, = self.log((self.WORK, 60), ("reddit.com", 2), ("x.com", 25), ("reddit.com", 600))
+        self.assertEqual(session["pulled_to"], "x.com")
+
     def test_cut_to_the_time_range(self):
         self.assertEqual(self.sessions((self.WORK, 1000), since=100, until=400), ([300], 0))
 
@@ -338,7 +359,3 @@ class ReportTest(TimingTest):
                 out = self.report(*args, "--days", "2", "--top", "2")
                 self.assertIn("— 40m", out.splitlines()[0])
                 self.assertLessEqual(out.count("Channel ") + out.count("Page "), 4)
-
-
-if __name__ == "__main__":
-    unittest.main(warnings="ignore")  # stopping the endless loop leaves its lock file to the garbage collector

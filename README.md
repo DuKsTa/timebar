@@ -65,10 +65,22 @@ Pulled away                 9×
 
 **Average** is your productive time divided by the number of sessions, so it drops when you keep getting distracted. **Pulled away** is how often social or entertainment ended a session.
 
+## Dashboard
+
+Choose **Open Dashboard** in the menu to look at your time in the browser, for a single day or any longer period. It shows:
+
+- how much time you tracked, and what each app and website got
+- a timeline of each day, with your focus sessions and the moments you were pulled away
+- what pulls you away, what you were working on just before, and when it tends to happen
+- every session, with what ended it
+
+Select a day to look at it on its own, or a website to see its pages. The timeline has its own day picker, so you can go through your days without changing the rest of the page.
+
 ## Everyday use
 
 | I want to… | Do this |
 |---|---|
+| Analyse where my time goes | Choose **Open Dashboard** in the menu |
 | Stop recording for a while | Choose **Pause Tracking** in the menu |
 | Get the icon back after quitting | Run `./install.sh` again |
 | Update to the latest version | `git pull`, then `./install.sh` |
@@ -83,12 +95,14 @@ You can also get reports in the terminal:
 ./timing.py report --focus --days 7    # Focus for each day this week
 ./timing.py report --youtube           # YouTube channels and videos
 ./timing.py report --site github.com   # pages on one site
+python3 -m dashboard.server            # the dashboard, without the menu bar app
 ```
 
 ## Privacy
 
 Your history stays on your Mac, in a SQLite database at `~/Library/Application Support/timingapp/timing.db`. There's no account and nothing is uploaded.
 
+- The dashboard runs on your Mac too, and only while you have it open: it stops a few seconds after you close the page. Other computers and websites can't open it, and it loads nothing from the internet.
 - To find out a video's channel, TimeBar sends that video's ID to YouTube.
 - Private windows in Chrome, Brave and Edge are recorded as "(private)", without the website. **Safari's private windows can't be detected, so those websites are recorded.** Pause tracking first if that matters to you.
 
