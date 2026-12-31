@@ -263,6 +263,62 @@ class YouTubeLookupTest(TimingTest):
         self.assertEqual(timing.urllib.request.urlopen.call_count, 1)
 
 
+class FocusSessionTest(TimingTest):
+    WORK, FUN, NEUTRAL, IDLE = "github.com", "netflix.com", "example.com", None
+
+    def sessions(self, *steps, since=0, until=10_000):
+        """Lay (site, seconds) steps end to end from t=0 and return the focus sessions they make."""
+        t = 0
+        for domain, seconds in steps:
+            if domain:
+                self.db.execute("INSERT INTO sessions (start_ts, end_ts, app, domain) VALUES (?, ?, 'Safari', ?)",
+                                (t, t + seconds, domain))
+            t += seconds
+        return timing.focus_sessions(self.db, since, until, timing.load_categories())
+
+    def test_nothing_tracked(self):
+        self.assertEqual(self.sessions(), ([], 0))
+        self.assertEqual(timing.fmt_average([]), "–")
+
+    def test_switching_between_productive_things_is_one_session(self):
+        self.assertEqual(self.sessions(*[(self.WORK, 5), ("docs.github.com", 5)] * 60), ([600], 0))
+
+    def test_a_glance_does_not_end_it(self):
+        self.assertEqual(self.sessions((self.WORK, 300), (self.FUN, 30), (self.WORK, 300)), ([600], 0))
+
+    def test_a_distraction_ends_it(self):
+        self.assertEqual(self.sessions((self.WORK, 300), (self.FUN, 31), (self.WORK, 200)), ([300, 200], 1))
+
+    def test_separate_glances_do_not_add_up(self):
+        self.assertEqual(self.sessions(*[(self.WORK, 60), (self.FUN, 20)] * 5), ([300], 0))
+
+    def test_flicking_back_and_forth_adds_up(self):
+        self.assertEqual(self.sessions((self.WORK, 300), (self.FUN, 20), (self.WORK, 5), (self.FUN, 20)), ([305], 1))
+
+    def test_a_neutral_page_does_not_hide_a_distraction(self):
+        self.assertEqual(self.sessions((self.WORK, 300), (self.FUN, 20), (self.NEUTRAL, 5), (self.FUN, 20)),
+                         ([300], 1))
+
+    def test_one_long_distraction_counts_once(self):
+        self.assertEqual(self.sessions((self.WORK, 60), (self.FUN, 600), (self.NEUTRAL, 5), (self.FUN, 600)),
+                         ([60], 1))
+
+    def test_time_away_ends_it_without_counting_as_pulled_away(self):
+        for away in (self.IDLE, self.NEUTRAL):
+            for seconds, expected in ((300, [120]), (301, [60, 60])):
+                with self.subTest(away=away, seconds=seconds):
+                    self.db.execute("DELETE FROM sessions")
+                    self.assertEqual(self.sessions((self.WORK, 60), (away, seconds), (self.WORK, 60)), (expected, 0))
+
+    def test_cut_to_the_time_range(self):
+        self.assertEqual(self.sessions((self.WORK, 1000), since=100, until=400), ([300], 0))
+
+    def test_report(self):
+        self.add(600, GITHUB)
+        out = self.report("--focus", "--days", "2")
+        self.assertIn("Sessions — average 10m, longest 10m, pulled away 0×", out)
+
+
 class ReportTest(TimingTest):
     def test_zero_length_sessions(self):
         self.add(5, GITHUB)

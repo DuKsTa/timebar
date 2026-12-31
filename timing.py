@@ -39,6 +39,8 @@ UNLOCK_GRACE_SECONDS = 5  # wait this long after unlock/wake so browsers can red
 SLOW_BROWSER_SECONDS = 2  # a browser slower than this to answer gets left alone for a while
 SLOW_BROWSER_BACKOFF = 10
 LOOKUP_RETRY_SECONDS = 600  # wait this long before looking up a YouTube video again after a failure
+GLANCE_SECONDS = 30  # a distraction this short doesn't end a focus session
+AWAY_SECONDS = 300  # this long without anything productive does, even if you weren't distracted
 
 browser_quiet_until = 0.0  # don't send browsers Apple Events before this time (slow-browser backoff)
 
@@ -496,14 +498,54 @@ def fmt_focus(score):
     return "–" if score is None else f"{score:.0%}"
 
 
+def focus_sessions(db, since, until, lookup):
+    """Return ([productive secs in each session], times pulled away) for a time range, oldest first.
+
+    A session is about the work, not the app: moving between productive apps and sites keeps it going.
+    Neutral time doesn't count either way. A session ends after GLANCE_SECONDS of distraction, or
+    AWAY_SECONDS without anything productive. Every productive second is in exactly one session.
+    """
+    channels = dict(db.execute("SELECT video_id, channel FROM youtube_videos"))
+    rows = db.execute(f"""SELECT app, domain, url, MAX(start_ts, :since), MIN(end_ts, :until)
+        FROM sessions WHERE {IN_RANGE} ORDER BY start_ts, id""", {"since": since, "until": until})
+    sessions, pulled_away = [], 0
+    in_session, distracted, last_productive = False, 0, 0
+    for app, domain, url, start, end in rows:
+        secs = end - start
+        if not secs:
+            continue  # seen in a single poll
+        if start - last_productive > AWAY_SECONDS:
+            in_session = False
+        category = categorize(app, domain, url, channels, lookup)[1]
+        if category == "productive":
+            if not in_session:
+                sessions.append(0)
+                in_session, distracted = True, 0
+            sessions[-1] += secs
+            last_productive = end
+            # Work pays glances back second for second, so that flicking back and forth still adds up.
+            distracted = max(0, distracted - secs)
+        elif category in ("social", "entertainment"):
+            distracted += secs
+            if in_session and distracted > GLANCE_SECONDS:
+                in_session = False
+                pulled_away += 1
+    return sessions, pulled_away
+
+
+def fmt_average(sessions):
+    return fmt_duration(sum(sessions) / len(sessions)) if sessions else "–"
+
+
 def daily_focus(db, days, lookup):
-    """Return [(date, focus score or None, tracked secs)], today first."""
+    """Return [(date, focus score or None, tracked secs, focus sessions)], today first."""
     result = []
     until = time.time()
     for n in range(1, days + 1):
         since = time_range(n)[0]
         totals = category_totals(focus_items(db, since, until, lookup))
-        result.append((dt.date.fromtimestamp(since), focus_score(totals), sum(totals.values())))
+        sessions, _ = focus_sessions(db, since, until, lookup)
+        result.append((dt.date.fromtimestamp(since), focus_score(totals), sum(totals.values()), sessions))
         until = since
     return result
 
@@ -514,12 +556,16 @@ def focus_report(db, label, days, top):
     totals = category_totals(items)
     total = sum(totals.values())
     print(f"{label} — Focus {fmt_focus(focus_score(totals))}")
+    sessions, pulled_away = focus_sessions(db, *time_range(days), lookup)
+    print(f"Sessions — average {fmt_average(sessions)}, longest {fmt_duration(max(sessions, default=0))}, "
+          f"pulled away {pulled_away}×")
     if days > 1:
         print("\nDaily")
-        for day, score, secs in daily_focus(db, days, lookup):
+        for day, score, secs, day_sessions in daily_focus(db, days, lookup):
             if secs:
                 bar = "█" * round(30 * (score or 0))
-                print(f"  {day:%a %d %b}  {fmt_focus(score):>4}  {fmt_duration(secs):>7}  {bar}")
+                print(f"  {day:%a %d %b}  {fmt_focus(score):>4}  {fmt_duration(secs):>7}  "
+                      f"avg {fmt_average(day_sessions):>3}  {bar}")
     for category in CATEGORIES:
         print_table(f"{category.capitalize()} — {fmt_duration(totals[category])}",
                     category_rows(items, category)[:top], total)

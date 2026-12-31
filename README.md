@@ -48,6 +48,23 @@ To change what goes where, choose **Edit Categories…** in the menu. Your chang
 
 YouTube counts as social unless you put a channel in another category. Shorts always count as social.
 
+### Focus sessions
+
+Focus tells you how much of your time was productive. Sessions tell you whether that time came in long stretches or in bits. You don't start or stop them, TimeBar works them out:
+
+- **Switching between productive things keeps a session going.** Terminal, editor and docs are one session, and so are your notes and a video from a channel you've marked productive.
+- **More than 30 seconds of social or entertainment ends it.** Shorter glances are fine, but they add up if you keep flicking back and forth.
+- **5 minutes without anything productive ends it too**, such as a break.
+
+```
+FOCUS SESSIONS
+Average                    12m
+Longest                    48m
+Pulled away                 9×
+```
+
+**Average** is your productive time divided by the number of sessions, so it drops when you keep getting distracted. **Pulled away** is how often social or entertainment ended a session.
+
 ## Everyday use
 
 | I want to… | Do this |

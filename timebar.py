@@ -65,7 +65,7 @@ def category_breakdown(rows):
 
 
 def focus_section(db, days, lookup):
-    """Return (focus label, menu items) with time per category and, for a week, focus per day."""
+    """Return (focus label, menu items) with time per category, sessions and, for a week, focus per day."""
     if lookup is None:
         return "⚠", [styled("FOCUS", secondary=True, bold=True),
                      styled("  categories.json has an error", secondary=True), None]
@@ -79,14 +79,20 @@ def focus_section(db, days, lookup):
         row = styled(f"{category.capitalize():<{NAME_WIDTH}} {timing.fmt_duration(secs):>7}  {bar}")
         row.update(category_breakdown(timing.category_rows(tracked, category)))
         items.append(row)
+    sessions, pulled_away = timing.focus_sessions(db, *timing.time_range(days), lookup)
+    items += [None, styled("FOCUS SESSIONS", secondary=True, bold=True)]
+    for name, value in (("Average", timing.fmt_average(sessions)),
+                        ("Longest", timing.fmt_duration(max(sessions, default=0))),
+                        ("Pulled away", f"{pulled_away}×")):
+        items.append(styled(f"{name:<{NAME_WIDTH}} {value:>7}"))
     items.append(None)
     if days == 7:
         items.append(styled("FOCUS BY DAY", secondary=True, bold=True))
-        for day, score, secs in timing.daily_focus(db, days, lookup):
+        for day, score, secs, day_sessions in timing.daily_focus(db, days, lookup):
             bar = "▇" * round(BAR_WIDTH * (score or 0))
             name = f"{day:%a %d %b}"
             items.append(styled(f"{name:<{NAME_WIDTH - 5}} {timing.fmt_focus(score):>4} "
-                                f"{timing.fmt_duration(secs):>7}  {bar}"))
+                                f"{timing.fmt_duration(secs):>7}  avg {timing.fmt_average(day_sessions):>3}  {bar}"))
         items.append(None)
     return label, items
 
