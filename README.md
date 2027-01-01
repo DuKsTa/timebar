@@ -93,16 +93,30 @@ You can also get reports in the terminal:
 ```sh
 ./timing.py report                     # today
 ./timing.py report --focus --days 7    # Focus for each day this week
+./timing.py report --sessions          # your sessions, and what pulled you away
+./timing.py report --hours             # the same by hour of the day
 ./timing.py report --youtube           # YouTube channels and videos
 ./timing.py report --site github.com   # pages on one site
 python3 -m dashboard.server            # the dashboard, without the menu bar app
 ```
 
+Every report takes `--days 7`, or `--from 2026-12-25 --to 2026-12-31`.
+
+## Ask an AI agent
+
+This repository comes with a skill called `timingapp`. Open this folder in any coding agent that supports skills, and ask things like:
+
+- "Where did my time go last week?"
+- "What keeps distracting me, and what should I change?"
+
+The skill is in `.agents/skills/timingapp`. To use it from any folder, copy it to wherever your agent keeps its skills.
+
 ## Privacy
 
-Your history stays on your Mac, in a SQLite database at `~/Library/Application Support/timingapp/timing.db`. There's no account and nothing is uploaded.
+Your history stays on your Mac, in a SQLite database at `~/Library/Application Support/timingapp/timing.db`. There's no account, and TimeBar doesn't upload it.
 
 - The dashboard runs on your Mac too, and only while you have it open: it stops a few seconds after you close the page. Other computers and websites can't open it, and it loads nothing from the internet.
+- If you ask an AI agent about your time, the reports it reads are sent to the company that runs it. They include the names of websites, and sometimes page titles.
 - To find out a video's channel, TimeBar sends that video's ID to YouTube.
 - Private windows in Chrome, Brave and Edge are recorded as "(private)", without the website. **Safari's private windows can't be detected, so those websites are recorded.** Pause tracking first if that matters to you.
 

@@ -3,6 +3,7 @@
 Everything runs in a temporary folder with a fake clock, a fake browser and no network.
 """
 import contextlib
+import datetime as dt
 import io
 import json
 import os
@@ -338,6 +339,70 @@ class FocusSessionTest(TimingTest):
         self.add(600, GITHUB)
         out = self.report("--focus", "--days", "2")
         self.assertIn("Sessions — average 10m, longest 10m, pulled away 0×", out)
+
+
+class DateReportTest(TimingTest):
+    """Reports on fixed days: Tuesday 10 and Wednesday 11 March 2026."""
+
+    def add_at(self, day, hour, minute, *steps):
+        t = dt.datetime(2026, 3, day, hour, minute).timestamp()
+        for domain, seconds in steps:
+            self.db.execute("INSERT INTO sessions (start_ts, end_ts, app, domain) VALUES (?, ?, 'Safari', ?)",
+                            (t, t + seconds, domain))
+            t += seconds
+        self.db.commit()
+
+    def days(self, first, last, *args):
+        return self.report("--from", f"2026-03-{first}", "--to", f"2026-03-{last}", *args)
+
+    def test_dates(self):
+        self.add_at(10, 9, 0, ("github.com", 600))
+        self.add_at(11, 9, 0, ("github.com", 1200))
+        self.assertIn("Tue 10 Mar 2026 — 10m active", self.days(10, 10))
+        self.assertIn("10 Mar 2026 – 11 Mar 2026 — 30m active", self.days(10, 11))
+        self.assertIn("Wed 11 Mar 2026 — 20m active", self.report("--to", "2026-03-11"))
+        self.assertIn("nothing tracked", self.days(12, 12))
+        daily = self.days(10, 11, "--focus")
+        self.assertLess(daily.index("Wed 11 Mar  100%"), daily.index("Tue 10 Mar  100%"))
+
+    def test_bad_dates_are_refused(self):
+        for args in (["--from", "yesterday"], ["--from", "2026-03-11", "--to", "2026-03-10"],
+                     ["--days", "2", "--to", "2026-03-10"]):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.report(*args)
+
+    def test_sessions(self):
+        self.add_at(10, 9, 0, ("github.com", 600), ("netflix.com", 60), ("github.com", 30), ("netflix.com", 120))
+        self.add_at(11, 9, 0, ("github.com", 120))
+        out = self.days(10, 11, "--sessions")
+        self.assertIn("3 focus sessions, average 4m, longest 10m", out)
+        self.assertIn("Pulled away 2× (–", out)  # too little work for a rate
+        for row in (r"netflix.com +2× +100% +1 +2× on Tue 10 Mar +1m", r"github.com → netflix.com +2× +100% +1 +2× on",
+                    r"under 1m +1× +50%", r"5m to 15m +1× +50%", r"Tue 10 Mar 09:00–09:10 +10m  github.com  \[pulled away to netflix.com from "
+                    r"github.com, gone 1m\]", r"Wed 11 Mar 09:00–09:02 +2m  github.com  \[time away\]"):
+            self.assertRegex(out, row)
+        self.assertIn("(2 of 2)", out)  # the 30-second one is left out
+
+    def test_sessions_without_being_pulled_away(self):
+        self.add_at(10, 9, 0, ("github.com", 1800))
+        out = self.days(10, 10, "--sessions")
+        self.assertIn("Pulled away 0× (0.0 per productive hour)", out)
+        self.assertNotIn("What pulled you away", out)
+
+    def test_hours(self):
+        self.add_at(10, 9, 30, ("github.com", 1800), ("netflix.com", 1800))  # pulled away at 10:00 exactly
+        self.add_at(11, 9, 30, ("github.com", 600), ("netflix.com", 60), ("github.com", 60), ("netflix.com", 60))
+        out = self.days(10, 11, "--hours")
+        self.assertRegex(out, r"09:00 +43m +41m +95% +3× +4\.4 +2× on Wed 11 Mar")
+        self.assertRegex(out, r"10:00 +30m +0m +0% +0× +– +–")
+
+    def test_hours_add_up(self):
+        self.add_at(10, 8, 59, ("github.com", 7300), ("netflix.com", 4000), ("example.com", 500))
+        since, until = timing.date_range(dt.date(2026, 3, 10), dt.date(2026, 3, 10))
+        lookup = timing.load_categories()
+        hours = [totals for totals, _ in timing.hourly(self.db, since, until, lookup).values()]
+        for category, secs in timing.category_totals(timing.focus_items(self.db, since, until, lookup)).items():
+            self.assertAlmostEqual(sum(totals[category] for totals in hours), secs, places=3)
 
 
 class ReportTest(TimingTest):

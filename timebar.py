@@ -89,7 +89,7 @@ def focus_section(db, days, lookup):
     items.append(None)
     if days == 7:
         items.append(styled("FOCUS BY DAY", secondary=True, bold=True))
-        for day, score, secs, day_sessions in timing.daily_focus(db, days, lookup):
+        for day, score, secs, day_sessions in timing.daily_focus(db, *timing.time_range(days), lookup):
             bar = "▇" * round(BAR_WIDTH * (score or 0))
             name = f"{day:%a %d %b}"
             items.append(styled(f"{name:<{NAME_WIDTH - 5}} {timing.fmt_focus(score):>4} "
@@ -99,7 +99,7 @@ def focus_section(db, days, lookup):
 
 
 def youtube_section(db, days):
-    total, channels, videos = timing.youtube_summary(db, days, TOP_SITES)
+    total, channels, videos = timing.youtube_summary(db, *timing.time_range(days), TOP_SITES)
     return total, [
         styled("CHANNELS", secondary=True, bold=True), *bar_rows(channels, "no channels yet"),
         None,
@@ -110,7 +110,7 @@ def youtube_section(db, days):
 
 def period_section(db, days, lookup):
     focus, focus_items = focus_section(db, days, lookup)
-    total, apps, sites = timing.summary(db, days, max(TOP_SITES, TOP_APPS))
+    total, apps, sites = timing.summary(db, *timing.time_range(days), max(TOP_SITES, TOP_APPS))
     return f"{timing.fmt_duration(total)} · Focus {focus}", [
         *focus_items,
         styled("WEBSITES", secondary=True, bold=True), *bar_rows(sites[:TOP_SITES], "no websites yet"),
@@ -155,7 +155,7 @@ class TimeBar(rumps.App):
         """Cheap per-second update: just today's total and focus in the menu bar."""
         lookup = load_categories()
         with closing(timing.connect()) as db:
-            today_total = timing.summary(db, 1, 0)[0]
+            today_total = timing.summary(db, *timing.time_range(1), 0)[0]
             items = timing.focus_items(db, *timing.time_range(1), lookup) if lookup else []
         focus = timing.fmt_focus(timing.focus_score(timing.category_totals(items))) if lookup else "⚠"
         self.title = f"{'⏸' if self.paused else '⏱'} {timing.fmt_duration(today_total)} · {focus}"

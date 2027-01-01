@@ -37,10 +37,6 @@ TOP_NAMES = 15
 TOP_PAGES = 10
 
 
-def day_start(day):
-    return dt.datetime.combine(day, dt.time()).timestamp()
-
-
 def session_stats(log):
     """The numbers the menu shows for a list of sessions."""
     productive = sum(s["secs"] for s in log)
@@ -82,14 +78,13 @@ def ranked(groups):
 
 def build(db, first_day, last_day, lookup):
     """Everything the page shows for the days from `first_day` to `last_day`."""
-    now = time.time()
-    today = dt.date.fromtimestamp(now)
+    today = dt.date.today()
     oldest = db.execute("SELECT MIN(start_ts) FROM sessions").fetchone()[0]
     oldest_day = dt.date.fromtimestamp(oldest) if oldest else today
     last_day = max(min(last_day, today), oldest_day)
     first_day = min(max(first_day, oldest_day), last_day)
     day_list = [first_day + dt.timedelta(days=n) for n in range((last_day - first_day).days + 1)]
-    since, until = day_start(first_day), min(day_start(last_day + dt.timedelta(days=1)), now)
+    since, until = timing.date_range(first_day, last_day)
 
     channels = dict(db.execute("SELECT video_id, channel FROM youtube_videos"))
     rows = db.execute(f"""SELECT app, domain, url, title, MAX(start_ts, :since), MIN(end_ts, :until)
@@ -126,8 +121,7 @@ def build(db, first_day, last_day, lookup):
 
     days = []
     for day in day_list:
-        end = min(day_start(day + dt.timedelta(days=1)), now)
-        days.append({"date": day.isoformat(), **period_stats(db, day_start(day), end, lookup)})
+        days.append({"date": day.isoformat(), **period_stats(db, *timing.date_range(day, day), lookup)})
 
     log = timing.session_log(db, since, until, lookup)
     for session in log:
@@ -136,7 +130,7 @@ def build(db, first_day, last_day, lookup):
 
     previous = None
     if first_day > oldest_day:
-        previous = period_stats(db, day_start(first_day - dt.timedelta(days=len(day_list))), since, lookup)
+        previous = period_stats(db, timing.day_start(first_day - dt.timedelta(days=len(day_list))), since, lookup)
 
     return {
         "from": first_day.isoformat(), "to": last_day.isoformat(),
@@ -146,7 +140,7 @@ def build(db, first_day, last_day, lookup):
         "previous": previous,
         "days": days,
         "hours": hours,
-        "timeline": [{"date": day.isoformat(), "start": day_start(day), "runs": runs(minutes[day])}
+        "timeline": [{"date": day.isoformat(), "start": timing.day_start(day), "runs": runs(minutes[day])}
                      for day in day_list if minutes[day]][-TIMELINE_DAYS:],
         "apps": ranked(apps),
         "sites": top_sites,

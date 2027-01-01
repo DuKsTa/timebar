@@ -11,6 +11,10 @@ Everything stays local in a SQLite database.
   timing.py report --site X       top pages within one website
   timing.py report --youtube      top YouTube channels and videos
   timing.py report --focus        productive vs distracting time, by category and day
+  timing.py report --sessions     focus sessions, and what pulled you away from them
+  timing.py report --hours        the same by hour of the day
+
+Every report takes --days N, or --from and --to with dates like 2026-12-31.
 """
 import argparse
 import datetime as dt
@@ -19,6 +23,7 @@ import os
 import queue
 import re
 import sqlite3
+import statistics
 import subprocess
 import sys
 import threading
@@ -273,12 +278,11 @@ def youtube_worker(urls):
     db.close()
 
 
-def youtube_summary(db, days, top):
-    """Return (total secs, [(channel, secs)], [(video title, channel, secs)]) for the last `days` days.
+def youtube_summary(db, since, until, top):
+    """Return (total secs, [(channel, secs)], [(video title, channel, secs)]) for a time range.
 
     The lists are cut to `top` rows. The total covers every video.
     """
-    since, until = time_range(days)
     rows = db.execute(f"""SELECT url, title, {CLIPPED} FROM sessions WHERE {IN_RANGE}
         AND domain IN ('youtube.com', 'm.youtube.com', 'youtu.be') GROUP BY url""",
         {"since": since, "until": until}).fetchall()
@@ -391,15 +395,23 @@ CLIPPED = "SUM(MIN(end_ts, :until) - MAX(start_ts, :since))"
 IN_RANGE = "end_ts > :since AND start_ts < :until"
 
 
+def day_start(day):
+    return dt.datetime.combine(day, dt.time()).timestamp()
+
+
+def date_range(first_day, last_day):
+    """(since, until) timestamps covering both days and the ones between them, but nothing after now."""
+    return day_start(first_day), min(day_start(last_day + dt.timedelta(days=1)), time.time())
+
+
 def time_range(days):
     """(since, until) timestamps covering the last `days` days, including today."""
-    today = dt.datetime.combine(dt.date.today(), dt.time())
-    return (today - dt.timedelta(days=days - 1)).timestamp(), time.time()
+    today = dt.date.today()
+    return date_range(today - dt.timedelta(days=days - 1), today)
 
 
-def summary(db, days, top):
-    """Return (total_seconds, [(app, secs)], [(domain, secs)]) for the last `days` days."""
-    since, until = time_range(days)
+def summary(db, since, until, top):
+    """Return (total_seconds, [(app, secs)], [(domain, secs)]) for a time range."""
     p = {"since": since, "until": until, "top": top}
     total = db.execute(f"SELECT {CLIPPED} FROM sessions WHERE {IN_RANGE}", p).fetchone()[0] or 0
     apps = db.execute(f"""SELECT app, {CLIPPED} AS t FROM sessions WHERE {IN_RANGE}
@@ -558,31 +570,81 @@ def fmt_average(sessions):
     return fmt_duration(sum(sessions) / len(sessions)) if sessions else "–"
 
 
-def daily_focus(db, days, lookup):
-    """Return [(date, focus score or None, tracked secs, focus sessions)], today first."""
+def daily_focus(db, since, until, lookup):
+    """Return [(date, focus score or None, tracked secs, focus sessions)] for a time range, latest day first."""
     result = []
-    until = time.time()
-    for n in range(1, days + 1):
-        since = time_range(n)[0]
-        totals = category_totals(focus_items(db, since, until, lookup))
-        sessions, _ = focus_sessions(db, since, until, lookup)
-        result.append((dt.date.fromtimestamp(since), focus_score(totals), sum(totals.values()), sessions))
-        until = since
+    while until > since:
+        day = dt.date.fromtimestamp(until - 0.001)
+        start = max(since, day_start(day))
+        totals = category_totals(focus_items(db, start, until, lookup))
+        sessions, _ = focus_sessions(db, start, until, lookup)
+        result.append((day, focus_score(totals), sum(totals.values()), sessions))
+        until = start
     return result
 
 
-def focus_report(db, label, days, top):
+def hourly(db, since, until, lookup):
+    """Return {hour of the day: (category totals, [sessions you were pulled away from in that hour])}."""
+    hours = {}
+    channels = dict(db.execute("SELECT video_id, channel FROM youtube_videos"))
+    rows = db.execute(f"""SELECT app, domain, url, MAX(start_ts, :since), MIN(end_ts, :until)
+        FROM sessions WHERE {IN_RANGE}""", {"since": since, "until": until})
+    for app, domain, url, start, end in rows:
+        category = categorize(app, domain, url, channels, lookup)[1] or "neutral"
+        while start < end:
+            now = dt.datetime.fromtimestamp(start)
+            cut = min(end, start + 3600 - (now.minute * 60 + now.second + now.microsecond / 1e6))
+            totals, _ = hours.setdefault(now.hour, (dict.fromkeys(CATEGORIES, 0), []))
+            totals[category] += cut - start
+            start = cut
+    for session in session_log(db, since, until, lookup):
+        if session["pulled_to"]:
+            # It ended with a productive moment, so there's always an entry. A moment on the hour counts as before it.
+            hours[dt.datetime.fromtimestamp(session["end"] - 0.001).hour][1].append(session)
+    return dict(sorted(hours.items()))
+
+
+# --- Reports -----------------------------------------------------------------
+
+def print_columns(headers, rows):
+    """Print a table of text. The first column is aligned left and the others right."""
+    widths = [max(len(row[i]) for row in [headers, *rows]) for i in range(len(headers))]
+    for row in [headers, *rows]:
+        cells = [f"{cell:>{width}}" for cell, width in zip(row[1:], widths[1:])]
+        print("  ".join([f"  {row[0]:<{widths[0]}}", *cells]))
+
+
+def session_day(session):
+    return dt.date.fromtimestamp(session["end"] - 0.001)
+
+
+def worst_day(sessions):
+    """The day with the most of these sessions, e.g. "19× on Sun 27 Dec". It tells a habit from one bad day."""
+    days = [session_day(session) for session in sessions]
+    if not days:
+        return "–"
+    worst = max(sorted(set(days)), key=days.count)
+    return f"{days.count(worst)}× on {worst:%a %d %b}"
+
+
+def per_hour(count, productive):
+    """How often something happened per productive hour. Under 15 minutes of work is too little to say."""
+    return f"{count / (productive / 3600):.1f}" if productive >= 900 else "–"
+
+
+def focus_report(db, label, since, until, top):
     lookup = load_categories()
-    items = focus_items(db, *time_range(days), lookup)
+    items = focus_items(db, since, until, lookup)
     totals = category_totals(items)
     total = sum(totals.values())
     print(f"{label} — Focus {fmt_focus(focus_score(totals))}")
-    sessions, pulled_away = focus_sessions(db, *time_range(days), lookup)
+    sessions, pulled_away = focus_sessions(db, since, until, lookup)
     print(f"Sessions — average {fmt_average(sessions)}, longest {fmt_duration(max(sessions, default=0))}, "
-          f"pulled away {pulled_away}×")
-    if days > 1:
+          f"pulled away {pulled_away}× ({per_hour(pulled_away, totals['productive'])} per productive hour)")
+    days = daily_focus(db, since, until, lookup)
+    if len(days) > 1:
         print("\nDaily")
-        for day, score, secs, day_sessions in daily_focus(db, days, lookup):
+        for day, score, secs, day_sessions in days:
             if secs:
                 bar = "█" * round(30 * (score or 0))
                 print(f"  {day:%a %d %b}  {fmt_focus(score):>4}  {fmt_duration(secs):>7}  "
@@ -592,39 +654,121 @@ def focus_report(db, label, days, top):
                     category_rows(items, category)[:top], total)
 
 
+def pull_rows(pulls, name_of, top):
+    """Table rows for what pulled you away, most often first."""
+    groups = {}
+    for session in pulls:
+        groups.setdefault(name_of(session), []).append(session)
+    return [(name, f"{len(group)}×", f"{len(group) / len(pulls):.0%}", str(len({session_day(s) for s in group})),
+             worst_day(group), fmt_secs(statistics.median(s["distracted"] for s in group)))
+            for name, group in sorted(groups.items(), key=lambda item: -len(item[1]))[:top]]
+
+
+def fmt_secs(seconds):
+    return f"{int(seconds)}s" if seconds < 60 else fmt_duration(seconds)
+
+
+def sessions_report(db, label, since, until, top):
+    log = session_log(db, since, until, load_categories())
+    pulls = [session for session in log if session["pulled_to"]]
+    secs = [session["secs"] for session in log]
+    print(f"{label} — {len(log)} focus sessions, average {fmt_average(secs)}, "
+          f"longest {fmt_duration(max(secs, default=0))}")
+    print(f"Pulled away {len(pulls)}× ({per_hour(len(pulls), sum(secs))} per productive hour)")
+    if pulls:
+        headers = ("", "times", "share", "days", "worst day", "typically gone")
+        print("\nWhat pulled you away")
+        print_columns(headers, pull_rows(pulls, lambda s: s["pulled_to"], top))
+        print("\nWhat you were doing just before")
+        print_columns(headers, pull_rows(pulls, lambda s: f"{s['last']} → {s['pulled_to']}", top))
+        print("\nHow long you'd been working")
+        rows, low = [], 0
+        for name, high in (("under 1m", 60), ("1m to 5m", 300), ("5m to 15m", 900), ("15m to 30m", 1800),
+                           ("30m or more", float("inf"))):
+            count = sum(low <= s["secs"] < high for s in pulls)
+            rows.append((name, f"{count}×", f"{count / len(pulls):.0%}"))
+            low = high
+        print_columns(("", "times", "share"), rows)
+    longer = [session for session in reversed(log) if session["secs"] >= 60]
+    if longer:
+        print(f"\nSessions of a minute or more, newest first ({min(top, len(longer))} of {len(longer)})")
+        for s in longer[:top]:
+            start, end = (dt.datetime.fromtimestamp(s[key]) for key in ("start", "end"))
+            work = ", ".join(sorted(s["work"], key=s["work"].get, reverse=True)[:3])
+            if s["pulled_to"]:
+                ending = f"pulled away to {s['pulled_to']} from {s['last']}, gone {fmt_secs(s['distracted'])}"
+            else:
+                ending = "still going" if time.time() - s["end"] < AWAY_SECONDS else "time away"
+            print(f"  {start:%a %d %b %H:%M}–{end:%H:%M}  {fmt_duration(s['secs']):>7}  {work}  [{ending}]")
+
+
+def hours_report(db, label, since, until):
+    hours = hourly(db, since, until, load_categories())
+    print(f"{label} by hour of the day\n")
+    rows = []
+    for hour, (totals, pulls) in hours.items():
+        rows.append((f"{hour:02}:00", fmt_duration(sum(totals.values())), fmt_duration(totals["productive"]),
+                     fmt_focus(focus_score(totals)), f"{len(pulls)}×", per_hour(len(pulls), totals["productive"]),
+                     worst_day(pulls)))
+    print_columns(("", "tracked", "productive", "focus", "pulled away", "per productive hour", "worst day"), rows)
+
+
 def report(args):
     db = connect()
-    label = "Today" if args.days == 1 else f"Last {args.days} days"
-    total, apps, sites = summary(db, args.days, args.top)
+    today = dt.date.today()
+    if args.first or args.last:
+        last = min(args.last or today, today)
+        first = args.first or last
+        since, until = date_range(first, last)
+        label = f"{first:%a %d %b %Y}" if first == last else f"{first:%d %b %Y} – {last:%d %b %Y}"
+    else:
+        days = args.days or 1
+        since, until = time_range(days)
+        label = "Today" if days == 1 else f"Last {days} days"
+    total, apps, sites = summary(db, since, until, args.top)
     if not total:
-        print(f"{label}: nothing tracked yet.")
+        print(f"{label}: nothing tracked.")
         return
 
     if args.focus:
-        focus_report(db, label, args.days, args.top)
+        focus_report(db, label, since, until, args.top)
+        return
+
+    if args.sessions:
+        sessions_report(db, label, since, until, args.top)
+        return
+
+    if args.hours:
+        hours_report(db, label, since, until)
         return
 
     if args.youtube:
         backfill_youtube(db)
-        youtube_total, channels, videos = youtube_summary(db, args.days, args.top)
+        youtube_total, channels, videos = youtube_summary(db, since, until, args.top)
         print(f"{label} on YouTube — {fmt_duration(youtube_total)}")
         print_table("Channels", channels, total)
         print_table("Videos", [(f"{c} · {t}", secs) for t, c, secs in videos], total, name_max=60)
         return
 
     if args.site:
-        since, until = time_range(args.days)
         p = {"since": since, "until": until, "site": args.site}
         rows = db.execute(f"""SELECT COALESCE(title, url), {CLIPPED} AS t FROM sessions
             WHERE {IN_RANGE} AND domain = :site GROUP BY 1 ORDER BY t DESC""", p).fetchall()
         site_total = sum(r[1] for r in rows)
         print(f"{label} on {args.site} — {fmt_duration(site_total)}")
-        print_table("Pages", rows[:args.top], site_total or 1)
+        print_table("Pages", [(name or "(no title)", secs) for name, secs in rows[:args.top]], site_total or 1)
         return
 
     print(f"{label} — {fmt_duration(total)} active")
     print_table("Apps", apps, total)
     print_table("Websites", sites, total)
+
+
+def date(text):
+    try:
+        return dt.date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a date like 2026-12-31")
 
 
 def main():
@@ -633,13 +777,22 @@ def main():
     sub.add_parser("track").set_defaults(func=track)
     sub.add_parser("now").set_defaults(func=now_cmd)
     r = sub.add_parser("report")
-    r.add_argument("--days", type=int, default=1, help="how many days back, including today (default 1)")
+    r.add_argument("--days", type=int, help="how many days back, including today (default 1)")
+    r.add_argument("--from", dest="first", type=date, metavar="DATE", help="first day, e.g. 2026-12-25")
+    r.add_argument("--to", dest="last", type=date, metavar="DATE",
+                   help="last day, included (default today). On its own, just that day")
     r.add_argument("--top", type=int, default=15, help="rows per table (default 15)")
     r.add_argument("--site", help="break down one website by page, e.g. github.com")
     r.add_argument("--youtube", action="store_true", help="break down YouTube by channel and video")
     r.add_argument("--focus", action="store_true", help="show productive vs distracting time")
+    r.add_argument("--sessions", action="store_true", help="show focus sessions and what pulled you away from them")
+    r.add_argument("--hours", action="store_true", help="show focus and being pulled away by hour of the day")
     r.set_defaults(func=report)
     args = parser.parse_args()
+    if args.cmd == "report" and args.first and args.last and args.first > args.last:
+        r.error("--from is after --to")
+    if args.cmd == "report" and args.days and (args.first or args.last):
+        r.error("use either --days, or --from and --to")
     args.func(args)
 
 
